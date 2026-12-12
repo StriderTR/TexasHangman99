@@ -1,0 +1,1661 @@
+*
+* TEXAS HANGMAN 99
+* Runs from 32K RAM at >A000 (copied from the banked cartridge ROM at start-up).
+* Free and open source. Created by Claude for The Classic Geek, 2026.
+*
+* Register use: R0-R9 scratch (see each routine), R10 = software stack, R11 = link,
+* R12 = CRU base (keyboard only).  FRAME/WAITVS clobber R0-R9: keep state in RAM.
+*
+       COPY "equ.a99"
+       AORG >A000
+START  LIMI 0
+       LWPI >8300
+       LI   R10,STACK
+       BL   @INITVARS
+       BL   @INITVDP
+       B    @MAINMENU
+*
+*---------------------------------------------------------------------
+* VDP basics
+*---------------------------------------------------------------------
+* VSETW: R0 = VRAM address -> write mode (R0 preserved)
+VSETW  SWPB R0
+       MOVB R0,@VDPWA
+       SWPB R0
+       ORI  R0,>4000
+       MOVB R0,@VDPWA
+       ANDI R0,>3FFF
+       RT
+* VREG: R1 = >VVRR  (value in high byte, register|>80 in low byte)
+VREG   MOVB R1,@VDPWA
+       SWPB R1
+       MOVB R1,@VDPWA
+       SWPB R1
+       RT
+* RLEV: R1 = source, R2 = number of output bytes; VDP address already set
+RLEV   MOVB *R1+,R3
+       JLT  RL1
+       SRL  R3,8
+       INC  R3
+RL0    MOVB *R1+,@VDPWD
+       DEC  R2
+       DEC  R3
+       JNE  RL0
+       JMP  RL9
+RL1    SRL  R3,8
+       ANDI R3,>007F
+       AI   R3,2
+       MOVB *R1+,R4
+RL2    MOVB R4,@VDPWD
+       DEC  R2
+       DEC  R3
+       JNE  RL2
+RL9    MOV  R2,R2
+       JGT  RLEV
+       RT
+* APPLYDIFF: R1 -> tile patch list (count word, then addr word + 8 pattern + 8 color)
+APPLYDIFF DECT R10
+       MOV  R11,*R10
+       MOV  *R1+,R4
+       JEQ  AD9
+AD1    MOV  *R1+,R0
+       BL   @VSETW
+       LI   R5,8
+AD2    MOVB *R1+,@VDPWD
+       DEC  R5
+       JNE  AD2
+       AI   R0,>2000
+       BL   @VSETW
+       LI   R5,8
+AD3    MOVB *R1+,@VDPWD
+       DEC  R5
+       JNE  AD3
+       DEC  R4
+       JNE  AD1
+AD9    MOV  *R10+,R11
+       RT
+*
+*---------------------------------------------------------------------
+* Start-up
+*---------------------------------------------------------------------
+INITVDP DECT R10
+       MOV  R11,*R10
+       LI   R0,>9F00
+       MOVB R0,@SNDP
+       LI   R0,>BF00
+       MOVB R0,@SNDP
+       LI   R0,>DF00
+       MOVB R0,@SNDP
+       LI   R0,>FF00
+       MOVB R0,@SNDP
+* F18A / Pico9918 unlock (VR57 = >1C twice), then ID check (status register 1)
+       LI   R1,>1CB9
+       BL   @VREG
+       BL   @VREG
+       LI   R1,>018F
+       BL   @VREG
+       MOVB @VDPST,R2
+       ANDI R2,>E000
+       LI   R1,>008F
+       BL   @VREG
+       CI   R2,>E000
+       JNE  IV1
+       LI   R0,>0100
+       MOVB R0,@F18A
+* custom palette: 64 entries, same method as the proven Christmas demo
+       LI   R1,>C0AF
+       BL   @VREG
+       LI   R1,D_PAL
+       LI   R2,32
+IVP    MOVB *R1+,@VDPWD
+       DEC  R2
+       JNE  IVP
+       LI   R1,>00AF
+       BL   @VREG
+IV1    LI   R4,VDPTAB
+IV2    MOV  *R4+,R1
+       BL   @VREG
+       CI   R4,VDPTAB+16
+       JL   IV2
+* name table: tiles 0..255 three times
+       LI   R0,VR_NAM
+       BL   @VSETW
+       LI   R3,3
+IV3    CLR  R2
+IV4    MOVB R2,@VDPWD
+       AI   R2,>0100
+       JNE  IV4
+       DEC  R3
+       JNE  IV3
+       MOV  *R10+,R11
+       RT
+VDPTAB DATA >0280,>8281,>0E82,>FF83,>0384,>7685,>0386,>0787
+*
+INITVARS LI R0,V
+       LI   R1,(VAREND-V)/2
+IVR1   CLR  *R0+
+       DEC  R1
+       JNE  IVR1
+       LI   R0,USEDW
+       LI   R1,512
+IVR2   CLR  *R0+
+       DEC  R1
+       JNE  IVR2
+       LI   R0,>ACE1
+       MOV  R0,@SEED
+       LI   R0,X_IDLE
+       MOV  R0,@WX
+       LI   R0,WALK_TOP
+       MOV  R0,@WY
+       LI   R0,HANG_TOP
+       MOV  R0,@HY
+       LI   R0,>0100
+       MOVB R0,@OUTSID
+       LI   R0,>FF00
+       MOVB R0,@WFRM
+       LI   R0,>FF00
+       MOVB R0,@LASTK
+       B    @HIDEALL
+*
+*---------------------------------------------------------------------
+* Text and tiles (Graphics II: tile at row,col -> pattern addr row*256+col*8, color +>2000)
+*---------------------------------------------------------------------
+* DRAWCH: R0 = pattern address, R1 = 8 glyph bytes, R2 = color byte (high).  Clobbers R1,R3,R8
+DRAWCH MOV  R0,R8
+       SWPB R8
+       MOVB R8,@VDPWA
+       SWPB R8
+       ORI  R8,>4000
+       MOVB R8,@VDPWA
+       LI   R3,8
+DC1    MOVB *R1+,@VDPWD
+       DEC  R3
+       JNE  DC1
+       MOV  R0,R8
+       AI   R8,>2000
+       SWPB R8
+       MOVB R8,@VDPWA
+       SWPB R8
+       ORI  R8,>4000
+       MOVB R8,@VDPWA
+       LI   R3,8
+DC2    MOVB R2,@VDPWD
+       DEC  R3
+       JNE  DC2
+       RT
+* PUTSTR: R0 = pattern address of first char, R1 = zero-terminated string, R2 = color
+* clobbers R0,R1,R3,R5,R6,R7,R8
+PUTSTR DECT R10
+       MOV  R11,*R10
+       MOV  R1,R6
+PS1    MOVB *R6+,R7
+       JEQ  PS9
+       SRL  R7,8
+       AI   R7,-32
+       SLA  R7,3
+       AI   R7,D_FONT
+       MOV  R7,R1
+       BL   @DRAWCH
+       AI   R0,8
+       JMP  PS1
+PS9    MOV  *R10+,R11
+       RT
+* CLRROW: R0 = row (0-23): clear panel columns 0-12 to the panel background
+CLRROW DECT R10
+       MOV  R11,*R10
+       SWPB R0
+       AI   R0,152
+       BL   @VSETW
+       LI   R3,104
+       CLR  R4
+CR1    MOVB R4,@VDPWD
+       DEC  R3
+       JNE  CR1
+       AI   R0,>2000
+       BL   @VSETW
+       LI   R3,104
+       LI   R4,>0600
+CR2    MOVB R4,@VDPWD
+       DEC  R3
+       JNE  CR2
+       MOV  *R10+,R11
+       RT
+* FILLP: clear panel rows R1..R2
+FILLP  DECT R10
+       MOV  R11,*R10
+FP1    MOV  R1,R0
+       DECT R10
+       MOV  R1,*R10
+       DECT R10
+       MOV  R2,*R10
+       BL   @CLRROW
+       MOV  *R10+,R2
+       MOV  *R10+,R1
+       INC  R1
+       C    R1,R2
+       JLE  FP1
+       MOV  *R10+,R11
+       RT
+* PUTCEN: R0 = row, R1 = string, R2 = color: clear the row and centre the text in 13 columns
+PUTCEN DECT R10
+       MOV  R11,*R10
+       DECT R10
+       MOV  R0,*R10
+       DECT R10
+       MOV  R1,*R10
+       DECT R10
+       MOV  R2,*R10
+       BL   @CLRROW
+       MOV  @2(R10),R1
+       CLR  R4
+PC1    MOVB *R1+,R5
+       JEQ  PC2
+       INC  R4
+       JMP  PC1
+PC2    LI   R3,13
+       S    R4,R3
+       SRL  R3,1
+       SLA  R3,3
+       MOV  @4(R10),R0
+       SWPB R0
+       AI   R0,152
+       A    R3,R0
+       MOV  *R10+,R2
+       MOV  *R10+,R1
+       INCT R10
+       BL   @PUTSTR
+       MOV  *R10+,R11
+       RT
+*
+*---------------------------------------------------------------------
+* HUD pieces
+*---------------------------------------------------------------------
+DRAWWORD LI R2,>B600
+       CLR  R3
+       JMP  DW0
+DRAWWORDA LI R2,>9600
+       SETO R3
+DW0    DECT R10
+       MOV  R11,*R10
+       MOV  R2,@TMP1
+       MOV  R3,@TMP2
+       CLR  R4
+       MOVB @WLEN,R4
+       SRL  R4,8
+       LI   R5,13
+       S    R4,R5
+       SRL  R5,1
+       SLA  R5,3
+       AI   R5,>0698
+       CLR  R6
+DW1    MOV  @TMP2,R7
+       JNE  DW2
+       CLR  R7
+       MOVB @SHOWN(R6),R7
+       JEQ  DWU
+DW2    CLR  R7
+       MOVB @WORD(R6),R7
+       SRL  R7,8
+       AI   R7,-32
+       SLA  R7,3
+       AI   R7,D_FONT
+       JMP  DW3
+DWU    LI   R7,D_FONT+(95-32)*8
+DW3    MOV  R5,R0
+       MOV  R7,R1
+       MOV  @TMP1,R2
+       BL   @DRAWCH
+       AI   R5,8
+       INC  R6
+       C    R6,R4
+       JL   DW1
+       MOV  *R10+,R11
+       RT
+* DRAWLETTER: R1 = letter index 0-25
+DRAWLETTER DECT R10
+       MOV  R11,*R10
+       MOV  R1,R4
+       MOV  R4,R6
+       CLR  R5
+       LI   R7,6
+       DIV  R7,R5
+       SLA  R5,1
+       AI   R5,10
+       SLA  R6,1
+       INC  R6
+       SWPB R5
+       SLA  R6,3
+       AI   R6,152
+       A    R6,R5
+       MOV  R4,R7
+       AI   R7,'A'-32
+       SLA  R7,3
+       AI   R7,D_FONT
+       LI   R2,>F600
+       CLR  R8
+       MOVB @USEDL(R4),R8
+       JEQ  DL1
+       CI   R8,>0100
+       JNE  DL2
+       LI   R2,>2600
+       JMP  DL1
+DL2    LI   R2,>5600
+DL1    MOV  R5,R0
+       MOV  R7,R1
+       BL   @DRAWCH
+       MOV  *R10+,R11
+       RT
+DRAWALPHA DECT R10
+       MOV  R11,*R10
+       CLR  R9
+DA1    MOV  R9,R1
+       BL   @DRAWLETTER
+       INC  R9
+       CI   R9,26
+       JL   DA1
+       MOV  *R10+,R11
+       RT
+DRAWMISS DECT R10
+       MOV  R11,*R10
+       LI   R0,20
+       LI   R1,S_GLEFT
+       LI   R2,>F600
+       BL   @PUTCEN
+       CLR  R4
+       MOVB @MISSES,R4
+       SRL  R4,8
+       LI   R5,8
+       S    R4,R5
+       AI   R5,'0'
+       SWPB R5
+       MOVB R5,@TMPSTR
+       CLR  R5
+       MOVB R5,@TMPSTR+1
+       LI   R0,21
+       LI   R1,TMPSTR
+       LI   R2,>B600
+       BL   @PUTCEN
+       MOV  *R10+,R11
+       RT
+DRAWHUD DECT R10
+       MOV  R11,*R10
+       LI   R0,1
+       LI   R1,S_TITLE
+       LI   R2,>B600
+       BL   @PUTCEN
+       CLR  R4
+       MOVB @LEVEL,R4
+       SRL  R4,8
+       SLA  R4,1
+       MOV  @LVLTAB(R4),R1
+       LI   R0,3
+       LI   R2,>7600
+       BL   @PUTCEN
+       BL   @DRAWWORD
+       BL   @DRAWALPHA
+       BL   @DRAWMISS
+       MOV  *R10+,R11
+       RT
+SHOWGAME DECT R10
+       MOV  R11,*R10
+       CLR  R1
+       LI   R2,23
+       BL   @FILLP
+       BL   @DRAWHUD
+       MOV  *R10+,R11
+       RT
+*
+*---------------------------------------------------------------------
+* Sound: music on channels 0/1, effects on channel 2
+*---------------------------------------------------------------------
+* NOTEOUT: R5 = tone command word (>8000/>A000/>C000), R3 = note index (0 = rest), R6 = attenuation
+NOTEOUT MOV R3,R3
+       JEQ  NO1
+       SLA  R3,1
+       MOV  @D_NOTES(R3),R7
+       MOV  R7,R8
+       ANDI R8,>000F
+       SLA  R8,8
+       A    R5,R8
+       MOVB R8,@SNDP
+       MOV  R7,R8
+       SRL  R8,4
+       ANDI R8,>003F
+       SLA  R8,8
+       MOVB R8,@SNDP
+       MOV  R5,R8
+       AI   R8,>1000
+       MOV  R6,R9
+       SLA  R9,8
+       A    R9,R8
+       MOVB R8,@SNDP
+       RT
+NO1    MOV  R5,R8
+       AI   R8,>1F00
+       MOVB R8,@SNDP
+       RT
+SNDTICK DECT R10
+       MOV  R11,*R10
+       MOV  @MUSPTR,R1
+       JEQ  SFXT
+       MOV  @MUSCNT,R2
+       JEQ  MT0
+       DEC  R2
+       MOV  R2,@MUSCNT
+       JEQ  MT0
+       CI   R2,1
+       JNE  SFXT
+       LI   R8,>9F00
+       MOVB R8,@SNDP
+       LI   R8,>BF00
+       MOVB R8,@SNDP
+       JMP  SFXT
+MT0    MOVB *R1+,R3
+       JEQ  MEND
+       CI   R3,>FF00
+       JNE  MT2
+       MOV  @MUSSTA,R1
+       JMP  MT0
+MT2    SRL  R3,8
+       MOV  R3,@MUSCNT
+       MOVB *R1+,R3
+       MOVB *R1+,R4
+       MOV  R1,@MUSPTR
+       SRL  R3,8
+       SRL  R4,8
+       MOV  R4,@TMP3
+       LI   R5,>8000
+       LI   R6,2
+       BL   @NOTEOUT
+       MOV  @TMP3,R3
+       LI   R5,>A000
+       LI   R6,4
+       BL   @NOTEOUT
+       JMP  SFXT
+MEND   CLR  @MUSPTR
+       LI   R8,>9F00
+       MOVB R8,@SNDP
+       LI   R8,>BF00
+       MOVB R8,@SNDP
+SFXT   MOV  @SFXPTR,R1
+       JEQ  STX
+       MOV  @SFXCNT,R2
+       JEQ  SF0
+       DEC  R2
+       MOV  R2,@SFXCNT
+       JNE  STX
+SF0    MOVB *R1+,R3
+       JEQ  SFEND
+       SRL  R3,8
+       MOV  R3,@SFXCNT
+       MOVB *R1+,R3
+       SRL  R3,8
+       MOV  R1,@SFXPTR
+       LI   R5,>C000
+       LI   R6,3
+       BL   @NOTEOUT
+       JMP  STX
+SFEND  CLR  @SFXPTR
+       LI   R8,>DF00
+       MOVB R8,@SNDP
+STX    MOV  *R10+,R11
+       RT
+PLAYMUS MOV R1,@MUSPTR
+       MOV  R1,@MUSSTA
+       CLR  @MUSCNT
+       RT
+STOPMUS CLR @MUSPTR
+       LI   R8,>9F00
+       MOVB R8,@SNDP
+       LI   R8,>BF00
+       MOVB R8,@SNDP
+       RT
+SFX    MOV  R1,@SFXPTR
+       CLR  @SFXCNT
+       RT
+*
+*---------------------------------------------------------------------
+* Keyboard (direct CRU scan, same method as the proven demo)
+* KEYSCAN -> R1 = key code (ASCII capital letters, digits, >0D = ENTER, 1 = FCTN+7), 0 = none
+*---------------------------------------------------------------------
+KEYSCAN CLR R5
+       CLR  R6
+       CLR  R2
+KS1    MOV  R2,R3
+       SWPB R3
+       LI   R12,>0024
+       LDCR R3,3
+       LI   R4,12
+KSD    DEC  R4
+       JNE  KSD
+       LI   R12,>0006
+       STCR R3,8
+       SRL  R3,8
+       INV  R3
+       ANDI R3,>00FF
+       MOV  R2,R2
+       JNE  KS2
+       MOV  R3,R5
+       ANDI R3,>0007
+KS2    MOV  R3,R3
+       JEQ  KS5
+       MOV  R6,R6
+       JNE  KS5
+       CLR  R7
+KS3    MOV  R3,R4
+       ANDI R4,1
+       JNE  KS4
+       SRL  R3,1
+       INC  R7
+       JMP  KS3
+KS4    MOV  R2,R4
+       SLA  R4,3
+       A    R7,R4
+       MOVB @KEYTAB(R4),R6
+       SRL  R6,8
+KS5    INC  R2
+       CI   R2,6
+       JL   KS1
+       ANDI R5,>0010
+       JEQ  KS8
+       LI   R3,FCTNTAB
+KS6    MOVB *R3+,R4
+       JEQ  KS7
+       SRL  R4,8
+       MOVB *R3+,R7
+       SRL  R7,8
+       C    R4,R6
+       JNE  KS6
+       MOV  R7,R6
+       JMP  KS8
+KS7    CLR  R6
+KS8    MOV  R6,R1
+       RT
+* GETKEY: R1 = a newly pressed key, else 0
+GETKEY DECT R10
+       MOV  R11,*R10
+       BL   @KEYSCAN
+       SWPB R1
+       CB   R1,@LASTK
+       JEQ  GK0
+       MOVB R1,@LASTK
+       SRL  R1,8
+       JMP  GK9
+GK0    CLR  R1
+GK9    MOV  *R10+,R11
+       RT
+KEYTAB BYTE >3D,>20,>0D,0,0,0,0,0
+       BYTE >2E,>4C,>4F,>39,>32,>53,>57,>58
+       BYTE >2C,>4B,>49,>38,>33,>44,>45,>43
+       BYTE >4D,>4A,>55,>37,>34,>46,>52,>56
+       BYTE >4E,>48,>59,>36,>35,>47,>54,>42
+       BYTE >2F,>3B,>50,>30,>31,>41,>51,>5A
+FCTNTAB BYTE >37,>01,0,0
+       EVEN
+*
+*---------------------------------------------------------------------
+* Sprites: walker = 12 layer sprites (0-11), hanged figure = 10 (12-21), shadow table at SAT
+*---------------------------------------------------------------------
+SETWALK LI  R1,SAT
+       LI   R2,D_WALKCOL
+       LI   R3,D_WOFF
+       MOV  @WY,R4
+       AI   R4,-1
+       CLR  R5
+SW1    MOVB *R3+,R6
+       SRL  R6,8
+       A    R4,R6
+       SWPB R6
+       MOVB R6,*R1+
+       MOV  @WX,R7
+       SWPB R7
+       MOVB R7,*R1+
+       MOV  R5,R7
+       SLA  R7,2
+       SWPB R7
+       MOVB R7,*R1+
+       MOVB *R2+,*R1+
+       INC  R5
+       CI   R5,12
+       JL   SW1
+       RT
+SETHANG LI  R1,SAT+48
+       LI   R2,D_HANGCOL
+       LI   R3,D_HOFF
+       MOV  @HY,R4
+       AI   R4,-1
+       CLR  R5
+SH1    MOVB *R3+,R6
+       SRL  R6,8
+       A    R4,R6
+       SWPB R6
+       MOVB R6,*R1+
+       LI   R7,HANG_X
+       SWPB R7
+       MOVB R7,*R1+
+       MOV  R5,R7
+       SLA  R7,2
+       AI   R7,48
+       SWPB R7
+       MOVB R7,*R1+
+       MOVB *R2+,*R1+
+       INC  R5
+       CI   R5,10
+       JL   SH1
+* rope sprites: keep the rope attached to the beam while the hangman is lowered
+       LI   R2,60
+       LI   R3,3
+SR1    C    @HY,R2
+       JGT  SR2
+       LI   R6,>C000
+       JMP  SR3
+SR2    MOV  R2,R6
+       DEC  R6
+       SWPB R6
+SR3    MOVB R6,*R1+
+       LI   R6,HANG_X
+       SWPB R6
+       MOVB R6,*R1+
+       LI   R6,>5800
+       MOVB R6,*R1+
+       LI   R6,>0600
+       MOVB R6,*R1+
+       AI   R2,16
+       DEC  R3
+       JNE  SR1
+       RT
+HIDEW  LI   R1,SAT
+       LI   R2,12
+       JMP  HD1
+HIDEH  LI   R1,SAT+48
+       LI   R2,13
+HD1    LI   R3,>C000
+HD2    MOVB R3,*R1
+       AI   R1,4
+       DEC  R2
+       JNE  HD2
+       RT
+HIDEALL DECT R10
+       MOV  R11,*R10
+       BL   @HIDEW
+       BL   @HIDEH
+       LI   R3,>D000
+       MOVB R3,@SAT+100
+       MOV  *R10+,R11
+       RT
+UPDSAT DECT R10
+       MOV  R11,*R10
+       LI   R0,VR_SAT
+       BL   @VSETW
+       LI   R1,SAT
+       LI   R2,104
+US1    MOVB *R1+,@VDPWD
+       DEC  R2
+       JNE  US1
+       MOV  *R10+,R11
+       RT
+* LOADWALK: R1 = frame 0..6 (front,r1,r2,l1,l2,wave1,wave2)
+LOADWALK DECT R10
+       MOV  R11,*R10
+       MOV  R1,R3
+       SWPB R3
+       MOVB R3,@WFRM
+       SLA  R1,1
+       MOV  @D_WALKTAB(R1),R1
+       LI   R0,VR_SPT
+       BL   @VSETW
+       LI   R2,384
+       BL   @RLEV
+       MOV  *R10+,R11
+       RT
+* LOADHANG: R1 = table index 0..4 swing frames, 5..12 stages 1..8
+LOADHANG DECT R10
+       MOV  R11,*R10
+       SLA  R1,1
+       MOV  @D_HANGTAB(R1),R1
+       LI   R0,VR_SPT+384
+       BL   @VSETW
+       LI   R2,352
+       BL   @RLEV
+       MOV  *R10+,R11
+       RT
+SHOWPART DECT R10
+       MOV  R11,*R10
+       AI   R1,4
+       BL   @LOADHANG
+       BL   @SETHANG
+       MOV  *R10+,R11
+       RT
+* CLOUDTICK: software clouds. The cloud window is 18x3 sky tiles (cols 0-17, rows 3-5) whose patterns are rewritten
+* from a 320-pixel cyclic strip. One nine-frame cycle redraws the window in nine pieces (3 rows x 3 parts of 6 tiles)
+* and then moves the clouds two pixels.
+CLOUDTICK DECT R10
+       MOV  R11,*R10
+       MOV  @CLTIM,R0
+       INC  R0
+       CI   R0,9
+       JL   CT0
+       CLR  R0
+       INCT @CLPX
+       MOV  @CLPX,R1
+       CI   R1,320
+       JL   CT0
+       CLR  @CLPX
+CT0    MOV  R0,@CLTIM
+       DECT R10
+       MOV  R4,*R10
+       DECT R10
+       MOV  R5,*R10
+       DECT R10
+       MOV  R6,*R10
+       DECT R10
+       MOV  R7,*R10
+       DECT R10
+       MOV  R8,*R10
+       DECT R10
+       MOV  R9,*R10
+       CLR  R1
+       MOV  R0,R2
+       LI   R3,3
+       DIV  R3,R1
+       MOV  R1,R5
+       MOV  R2,R8
+       A    R8,R8
+       MOV  R8,R2
+       A    R8,R8
+       A    R2,R8
+       LI   R2,432
+       MPY  R5,R2
+       AI   R3,D_CLSTRIP
+       MOV  @CLPX,R4
+       MOV  R4,R0
+       SRL  R4,3
+       A    R4,R3
+       A    R8,R3
+       MOV  R3,R6
+       MOV  R5,R1
+       SWPB R1
+       AI   R1,768
+       MOV  R8,R2
+       SLA  R2,3
+       A    R2,R1
+       MOV  R0,R9
+       ANDI R9,7
+       NEG  R9
+       AI   R9,8
+       MOV  R1,R0
+       BL   @VSETW
+       MOV  R9,R0
+       LI   R4,6
+CT5    LI   R3,8
+       MOV  R6,R7
+CT6    CLR  R1
+       MOVB *R7,R1
+       MOVB @1(R7),R2
+       SRL  R2,8
+       A    R2,R1
+       SRL  R1,0
+       SWPB R1
+       MOVB R1,@VDPWD
+       AI   R7,54
+       DEC  R3
+       JNE  CT6
+       INC  R6
+       DEC  R4
+       JNE  CT5
+       MOV  *R10+,R9
+       MOV  *R10+,R8
+       MOV  *R10+,R7
+       MOV  *R10+,R6
+       MOV  *R10+,R5
+       MOV  *R10+,R4
+       MOV  *R10+,R11
+       RT
+* wait for vertical sync, run sound
+WAITVS DECT R10
+       MOV  R11,*R10
+WV1    MOVB @VDPST,R0
+       JLT  WV2
+       JMP  WV1
+WV2    INC  @FRAMEC
+       INC  @SEED
+       BL   @SNDTICK
+       MOV  *R10+,R11
+       RT
+FRAME  DECT R10
+       MOV  R11,*R10
+       BL   @WAITVS
+       BL   @UPDSAT
+       BL   @CLOUDTICK
+       MOV  *R10+,R11
+       RT
+*
+*---------------------------------------------------------------------
+* Scene
+*---------------------------------------------------------------------
+LOADSCENE DECT R10
+       MOV  R11,*R10
+       CLR  R0
+       BL   @VSETW
+       LI   R1,D_SCENE_PAT
+       LI   R2,6144
+       BL   @RLEV
+       LI   R0,>2000
+       BL   @VSETW
+       LI   R1,D_SCENE_COL
+       LI   R2,6144
+       BL   @RLEV
+       MOVB @DOORST,R0
+       JEQ  LSC1
+       LI   R1,D_DIFF_DOOR_OPEN
+       BL   @APPLYDIFF
+LSC1   MOVB @TRAPST,R0
+       JEQ  LSC2
+       LI   R1,D_DIFF_TRAP_OPEN
+       BL   @APPLYDIFF
+LSC2   MOV  *R10+,R11
+       RT
+OPENDOOR DECT R10
+       MOV  R11,*R10
+       LI   R1,D_DIFF_DOOR_OPEN
+       BL   @APPLYDIFF
+       LI   R0,>0100
+       MOVB R0,@DOORST
+       MOV  *R10+,R11
+       RT
+CLOSEDOOR DECT R10
+       MOV  R11,*R10
+       LI   R1,D_DIFF_DOOR_CLOSE
+       BL   @APPLYDIFF
+       CLR  R0
+       MOVB R0,@DOORST
+       MOV  *R10+,R11
+       RT
+OPENTRAP DECT R10
+       MOV  R11,*R10
+       LI   R1,D_DIFF_TRAP_OPEN
+       BL   @APPLYDIFF
+       LI   R0,>0100
+       MOVB R0,@TRAPST
+       MOV  *R10+,R11
+       RT
+CLOSETRAP DECT R10
+       MOV  R11,*R10
+       LI   R1,D_DIFF_TRAP_CLOSE
+       BL   @APPLYDIFF
+       CLR  R0
+       MOVB R0,@TRAPST
+       MOV  *R10+,R11
+       RT
+*
+*---------------------------------------------------------------------
+* Walking animation
+*---------------------------------------------------------------------
+* WALKTO: R1 = target x
+WALKTO DECT R10
+       MOV  R11,*R10
+       MOV  R1,@WTARG
+WT1    MOV  @WX,R2
+       C    R2,@WTARG
+       JEQ  WT9
+       JH   WT2
+       INC  R2
+       LI   R4,1
+       JMP  WT3
+WT2    DEC  R2
+       LI   R4,3
+WT3    MOV  R2,@WX
+       MOV  @FRAMEC,R3
+       SRL  R3,3
+       ANDI R3,1
+       A    R3,R4
+       CLR  R5
+       MOVB @WFRM,R5
+       SRL  R5,8
+       C    R5,R4
+       JEQ  WT4
+       MOV  R4,R1
+       BL   @LOADWALK
+WT4    BL   @SETWALK
+       BL   @FRAME
+       JMP  WT1
+WT9    CLR  R1
+       BL   @LOADWALK
+       BL   @SETWALK
+       BL   @FRAME
+       MOV  *R10+,R11
+       RT
+* walk to the jail door, open it, step in, close it
+ENTERJAIL DECT R10
+       MOV  R11,*R10
+       LI   R1,X_NEAR
+       BL   @WALKTO
+       BL   @OPENDOOR
+       LI   R1,X_DOOR
+       BL   @WALKTO
+       BL   @HIDEW
+       BL   @FRAME
+       BL   @CLOSEDOOR
+       CLR  R0
+       MOVB R0,@OUTSID
+       MOV  *R10+,R11
+       RT
+* hangman is outside and walks in (title -> game)
+WALKIN DECT R10
+       MOV  R11,*R10
+       LI   R0,WALK_TOP
+       MOV  R0,@WY
+       CLR  R1
+       BL   @LOADWALK
+       BL   @SETWALK
+       BL   @FRAME
+       BL   @ENTERJAIL
+       MOV  *R10+,R11
+       RT
+* after a lost game: lower the hangman through the trapdoor, walk him to the jail
+LOWERSEQ DECT R10
+       MOV  R11,*R10
+LS1    MOV  @HY,R0
+       CI   R0,WALK_TOP
+       JHE  LS2
+       INC  R0
+       MOV  R0,@HY
+       BL   @SETHANG
+       BL   @FRAME
+       BL   @FRAME
+       JMP  LS1
+LS2    BL   @HIDEH
+       LI   R0,HANG_X
+       MOV  R0,@WX
+       LI   R0,WALK_TOP
+       MOV  R0,@WY
+       CLR  R1
+       BL   @LOADWALK
+       BL   @SETWALK
+       BL   @FRAME
+       BL   @CLOSETRAP
+       BL   @ENTERJAIL
+       MOV  *R10+,R11
+       RT
+*
+*---------------------------------------------------------------------
+* Random numbers and word choice
+*---------------------------------------------------------------------
+RAND   MOV  @SEED,R8
+       MPY  @LCGM,R8
+       AI   R9,13849
+       MOV  R9,@SEED
+       MOV  R9,R7
+       RT
+LCGM   DATA 25173
+PICKWORD DECT R10
+       MOV  R11,*R10
+       CLR  R4
+       MOVB @LEVEL,R4
+       SRL  R4,8
+       MOV  R4,R5
+       SLA  R5,8
+       AI   R5,USEDW
+       MOV  R4,R6
+       SLA  R6,1
+       MOV  @D_WOFS(R6),R6
+       AI   R6,D_WORDS
+       BL   @RAND
+       SRL  R7,8
+       LI   R8,256
+PW1    MOV  R7,R9
+       A    R5,R9
+       MOVB *R9,R3
+       JEQ  PW2
+       INC  R7
+       ANDI R7,>00FF
+       DEC  R8
+       JNE  PW1
+       LI   R8,256
+       MOV  R5,R9
+       CLR  R3
+PW0    MOVB R3,*R9+
+       DEC  R8
+       JNE  PW0
+PW2    MOV  R7,R9
+       A    R5,R9
+       LI   R3,>0100
+       MOVB R3,*R9
+       MOV  R4,R2
+       AI   R2,5
+       MPY  R7,R2
+       A    R3,R6
+       MOV  R2,R2
+       LI   R8,WORD
+       CLR  *R8+
+       CLR  *R8+
+       CLR  *R8+
+       CLR  *R8+
+       LI   R8,WORD
+       MOV  R4,R3
+       AI   R3,5
+PW3    MOVB *R6+,*R8+
+       DEC  R3
+       JNE  PW3
+       CLR  R3
+       LI   R8,WORD
+PW4    MOVB *R8+,R4
+       JEQ  PW5
+       INC  R3
+       CI   R3,8
+       JL   PW4
+PW5    MOV  R3,@REMAIN
+       SWPB R3
+       MOVB R3,@WLEN
+* clear round state
+       LI   R0,SHOWN
+       LI   R1,4
+PW6    CLR  *R0+
+       DEC  R1
+       JNE  PW6
+       LI   R0,USEDL
+       LI   R1,13
+PW7    CLR  *R0+
+       DEC  R1
+       JNE  PW7
+       CLR  R3
+       MOVB R3,@MISSES
+       MOVB R3,@ENDWIN
+       LI   R0,HANG_TOP
+       MOV  R0,@HY
+       BL   @HIDEH
+       MOV  *R10+,R11
+       RT
+*
+*---------------------------------------------------------------------
+* A letter is guessed.  R1 = 'A'..'Z'  ->  R1 = 0 go on, 1 won, 2 lost
+*---------------------------------------------------------------------
+GUESS  DECT R10
+       MOV  R11,*R10
+       AI   R1,-'A'
+       MOV  R1,@GIDX
+       CLR  R2
+       MOVB @USEDL(R1),R2
+       JNE  GDUP
+       MOV  R1,R9
+       AI   R9,'A'
+       SWPB R9
+       CLR  R7
+       MOVB @WLEN,R7
+       SRL  R7,8
+       CLR  R6
+       CLR  R4
+GS1    CB   @WORD(R6),R9
+       JNE  GS2
+       LI   R3,>0100
+       MOVB R3,@SHOWN(R6)
+       INC  R4
+GS2    INC  R6
+       C    R6,R7
+       JL   GS1
+       MOV  R4,R4
+       JEQ  GMISS
+       MOV  @GIDX,R1
+       LI   R3,>0100
+       MOVB R3,@USEDL(R1)
+       S    R4,@REMAIN
+       LI   R1,D_SFX_GOOD
+       BL   @SFX
+       LI   R0,8
+       LI   R1,S_GOOD
+       LI   R2,>2600
+       BL   @PUTCEN
+       BL   @DRAWWORD
+       MOV  @GIDX,R1
+       BL   @DRAWLETTER
+       MOV  @REMAIN,R2
+       JNE  GRET0
+       LI   R1,1
+       JMP  GOUT
+GMISS  MOV  @GIDX,R1
+       LI   R3,>0200
+       MOVB R3,@USEDL(R1)
+       CLR  R3
+       MOVB @MISSES,R3
+       AI   R3,>0100
+       MOVB R3,@MISSES
+       SRL  R3,8
+       MOV  R3,@TMP1
+       LI   R1,D_SFX_BAD
+       BL   @SFX
+       LI   R0,8
+       LI   R1,S_MISS
+       LI   R2,>9600
+       BL   @PUTCEN
+       MOV  @TMP1,R1
+       BL   @SHOWPART
+       MOV  @GIDX,R1
+       BL   @DRAWLETTER
+       BL   @DRAWMISS
+       MOV  @TMP1,R3
+       CI   R3,8
+       JL   GRET0
+       LI   R1,2
+       JMP  GOUT
+GDUP   LI   R1,D_SFX_DUP
+       BL   @SFX
+       LI   R0,8
+       LI   R1,S_DUP
+       LI   R2,>A600
+       BL   @PUTCEN
+GRET0  CLR  R1
+GOUT   MOV  *R10+,R11
+       RT
+*
+*---------------------------------------------------------------------
+* Screens
+*---------------------------------------------------------------------
+MAINMENU BL @SHOWTITLE
+MM1    BL   @FRAME
+       BL   @SWINGTICK
+       BL   @GETKEY
+       CI   R1,1
+       JEQ  MMH
+       CI   R1,'5'
+       JEQ  MMX
+       CI   R1,'1'
+       JL   MM1
+       CI   R1,'4'
+       JH   MM1
+       AI   R1,-'1'
+       SWPB R1
+       MOVB R1,@LEVEL
+       BL   @STOPMUS
+       LI   R1,D_SFX_START
+       BL   @SFX
+       B    @STARTGAME
+MMH    BL   @HELP
+       B    @MAINMENU
+MMX    B    @EMX
+SHOWTITLE DECT R10
+       MOV  R11,*R10
+       LI   R0,>0100
+       MOVB R0,@OUTSID
+       LI   R0,X_IDLE
+       MOV  R0,@WX
+       LI   R1,>8281
+       BL   @VREG
+       BL   @LOADSCENE
+       MOVB @OUTSID,R0
+       JEQ  ST1
+       LI   R0,WALK_TOP
+       MOV  R0,@WY
+       CLR  R1
+       BL   @LOADWALK
+       BL   @SETWALK
+       JMP  ST2
+ST1    BL   @HIDEW
+ST2    BL   @NOOSE0
+       BL   @UPDSAT
+       LI   R0,9
+       LI   R1,S_PICK
+       LI   R2,>B600
+       BL   @PUTCEN
+       LI   R0,>0BA0
+       LI   R1,S_L1
+       LI   R2,>F600
+       BL   @PUTSTR
+       LI   R0,>0CA0
+       LI   R1,S_L2
+       LI   R2,>F600
+       BL   @PUTSTR
+       LI   R0,>0DA0
+       LI   R1,S_L3
+       LI   R2,>F600
+       BL   @PUTSTR
+       LI   R0,>0EA0
+       LI   R1,S_L4
+       LI   R2,>F600
+       BL   @PUTSTR
+       LI   R0,>0FA0
+       LI   R1,S_L5
+       LI   R2,>F600
+       BL   @PUTSTR
+       LI   R0,17
+       LI   R1,S_HELPK
+       LI   R2,>7600
+       BL   @PUTCEN
+       LI   R0,19
+       LI   R1,S_CR1
+       LI   R2,>E600
+       BL   @PUTCEN
+       LI   R0,20
+       LI   R1,S_CR2
+       LI   R2,>E600
+       BL   @PUTCEN
+       LI   R0,21
+       LI   R1,S_CR3
+       LI   R2,>E600
+       BL   @PUTCEN
+       LI   R0,22
+       LI   R1,S_CR4
+       LI   R2,>E600
+       BL   @PUTCEN
+       LI   R1,>C281
+       BL   @VREG
+       MOV  @MUSSTA,R0
+       CI   R0,D_TITLE
+       JNE  ST3
+       MOV  @MUSPTR,R0
+       JNE  ST4
+ST3    LI   R1,D_TITLE
+       BL   @PLAYMUS
+ST4    MOV  *R10+,R11
+       RT
+* level select for "play again" (hangman already inside)
+SELECTLEVEL DECT R10
+       MOV  R11,*R10
+SELBODY CLR R1
+       LI   R2,23
+       BL   @FILLP
+       LI   R0,1
+       LI   R1,S_TITLE
+       LI   R2,>B600
+       BL   @PUTCEN
+       LI   R0,4
+       LI   R1,S_PICK
+       LI   R2,>B600
+       BL   @PUTCEN
+       LI   R0,>06A0
+       LI   R1,S_L1
+       LI   R2,>F600
+       BL   @PUTSTR
+       LI   R0,>07A0
+       LI   R1,S_L2
+       LI   R2,>F600
+       BL   @PUTSTR
+       LI   R0,>08A0
+       LI   R1,S_L3
+       LI   R2,>F600
+       BL   @PUTSTR
+       LI   R0,>09A0
+       LI   R1,S_L4
+       LI   R2,>F600
+       BL   @PUTSTR
+       LI   R0,>0AA0
+       LI   R1,S_L6
+       LI   R2,>F600
+       BL   @PUTSTR
+       LI   R0,12
+       LI   R1,S_HELPK
+       LI   R2,>7600
+       BL   @PUTCEN
+SL1    BL   @FRAME
+       BL   @GETKEY
+       CI   R1,1
+       JEQ  SLH
+       CI   R1,'5'
+       JEQ  SLM
+       CI   R1,'1'
+       JL   SL1
+       CI   R1,'4'
+       JH   SL1
+       AI   R1,-'1'
+       SWPB R1
+       MOVB R1,@LEVEL
+       LI   R1,D_SFX_START
+       BL   @SFX
+       MOV  *R10+,R11
+       RT
+SLH    BL   @HELP
+       B    @SELBODY
+* "5 MAIN MENU" on the play-again level screen: drop the saved return address and go to the title screen
+SLM    INCT R10
+       BL   @STOPMUS
+       B    @MAINMENU
+* HELP: R1 unused.  Enter returns.
+HELP   DECT R10
+       MOV  R11,*R10
+       CLR  R1
+       LI   R2,23
+       BL   @FILLP
+       LI   R4,1
+       LI   R9,S_HELP
+HP1    MOVB *R9,R3
+       JEQ  HP5
+       MOV  R4,R0
+       SWPB R0
+       AI   R0,152
+       MOV  R9,R1
+       LI   R2,>F600
+       CI   R4,1
+       JNE  HP2
+       LI   R2,>B600
+HP2    BL   @PUTSTR
+HP3    MOVB *R9+,R3
+       JNE  HP3
+       INC  R4
+       JMP  HP1
+HP5    BL   @FRAME
+       BL   @GETKEY
+       CI   R1,>0D
+       JNE  HP5
+       MOV  *R10+,R11
+       RT
+*
+STARTGAME MOVB @OUTSID,R0
+       JEQ  SG1
+       BL   @STOPMUS
+       BL   @PICKWORD
+       BL   @WALKIN
+       JMP  SG2
+SG1    BL   @PICKWORD
+SG2    BL   @SHOWGAME
+PLAY   BL   @FRAME
+       BL   @GETKEY
+       MOV  R1,R1
+       JEQ  PLAY
+       CI   R1,1
+       JNE  PL2
+       BL   @HELP
+       BL   @SHOWGAME
+       JMP  PLAY
+PL2    CI   R1,'A'
+       JL   PLAY
+       CI   R1,'Z'
+       JH   PLAY
+       BL   @GUESS
+       CI   R1,1
+       JEQ  WINSEQ
+       CI   R1,2
+       JEQ  LOSESEQ
+       JMP  PLAY
+* the empty noose appears on the gallows and sways until the first miss
+NOOSE0 DECT R10
+       MOV  R11,*R10
+       LI   R0,HANG_TOP
+       MOV  R0,@HY
+       CLR  @SWTIM
+       CLR  @SWPH
+       CLR  R1
+       BL   @LOADHANG
+       BL   @SETHANG
+       MOV  *R10+,R11
+       RT
+SWINGTICK DECT R10
+       MOV  R11,*R10
+       INC  @SWTIM
+       MOV  @SWTIM,R0
+       ANDI R0,7
+       JNE  SWX
+       INC  @SWPH
+       MOV  @SWPH,R1
+       ANDI R1,7
+       MOVB @D_SWSEQ(R1),R1
+       SRL  R1,8
+       BL   @LOADHANG
+SWX    MOV  *R10+,R11
+       RT
+D_SWSEQ BYTE 0,1,2,1,0,3,4,3
+       EVEN
+*
+WINSEQ BL   @STOPMUS
+       LI   R1,D_WIN
+       BL   @PLAYMUS
+       BL   @HIDEH
+       BL   @OPENDOOR
+       LI   R0,X_DOOR
+       MOV  R0,@WX
+       LI   R0,WALK_TOP
+       MOV  R0,@WY
+       LI   R1,3
+       BL   @LOADWALK
+       BL   @SETWALK
+       BL   @FRAME
+       LI   R1,X_OUT
+       BL   @WALKTO
+       BL   @CLOSEDOOR
+       LI   R0,>0100
+       MOVB R0,@OUTSID
+       MOVB R0,@ENDWIN
+       B    @ENDMENU
+LOSESEQ BL  @STOPMUS
+       LI   R1,D_LOSE
+       BL   @PLAYMUS
+       BL   @OPENTRAP
+       LI   R0,8
+       MOV  R0,@TMP3
+LO1    MOV  @HY,R0
+       INC  R0
+       MOV  R0,@HY
+       BL   @SETHANG
+       BL   @FRAME
+       MOV  @TMP3,R0
+       DEC  R0
+       MOV  R0,@TMP3
+       JNE  LO1
+       CLR  R0
+       MOVB R0,@ENDWIN
+       B    @ENDMENU
+*
+ENDDRAW DECT R10
+       MOV  R11,*R10
+       CLR  R1
+       LI   R2,23
+       BL   @FILLP
+       BL   @DRAWHUD
+       MOV  @REMAIN,R0
+       JNE  ED1
+       LI   R0,8
+       LI   R1,S_WIN
+       LI   R2,>B600
+       BL   @PUTCEN
+       JMP  ED2
+ED1    BL   @DRAWWORDA
+       LI   R0,8
+       LI   R1,S_LOSE
+       LI   R2,>9600
+       BL   @PUTCEN
+ED2    LI   R1,10
+       LI   R2,19
+       BL   @FILLP
+       LI   R0,>0AA0
+       LI   R1,S_NEXT
+       LI   R2,>B600
+       BL   @PUTSTR
+       LI   R0,>0CA0
+       LI   R1,S_M1
+       LI   R2,>F600
+       BL   @PUTSTR
+       LI   R0,>0EA0
+       LI   R1,S_M2
+       LI   R2,>F600
+       BL   @PUTSTR
+       LI   R0,>10A0
+       LI   R1,S_M3
+       LI   R2,>F600
+       BL   @PUTSTR
+       MOV  *R10+,R11
+       RT
+WAVETICK DECT R10
+       MOV  R11,*R10
+       CLR  R0
+       MOVB @ENDWIN,R0
+       JEQ  WV9
+       MOV  @FRAMEC,R3
+       MOV  R3,R4
+       ANDI R4,>000F
+       JNE  WV9
+       SRL  R3,4
+       ANDI R3,1
+       AI   R3,5
+       MOV  R3,R1
+       BL   @LOADWALK
+       BL   @SETWALK
+WV9    MOV  *R10+,R11
+       RT
+ENDMENU BL  @ENDDRAW
+EM1    BL   @FRAME
+       BL   @WAVETICK
+       BL   @GETKEY
+       CI   R1,'1'
+       JEQ  EMA
+       CI   R1,'2'
+       JEQ  EMM
+       CI   R1,'3'
+       JEQ  EMX
+       CI   R1,1
+       JNE  EM1
+       BL   @HELP
+       B    @ENDMENU
+EMA    LI   R1,D_AGAIN
+       BL   @PLAYMUS
+       BL   @ENDRESET
+       BL   @SELECTLEVEL
+       B    @STARTGAME
+EMM    BL   @STOPMUS
+       MOVB @ENDWIN,R0
+       JNE  EMM1
+       BL   @LOWERSEQ
+EMM1   B    @MAINMENU
+EMX    BL   @STOPMUS
+       BL   @RESTPAL
+       BLWP @>0000
+* RESTPAL: put the stock Pico/F18A palette back before returning to the TI master screen
+RESTPAL DECT R10
+       MOV  R11,*R10
+       MOVB @F18A,R0
+       JEQ  RP9
+       LI   R1,>C0AF
+       BL   @VREG
+       LI   R1,D_PALDEF
+       LI   R2,32
+RP1    MOVB *R1+,@VDPWD
+       DEC  R2
+       JNE  RP1
+       LI   R1,>00AF
+       BL   @VREG
+RP9    MOV  *R10+,R11
+       RT
+* after "play again": undo the end state of the scene
+ENDRESET DECT R10
+       MOV  R11,*R10
+       MOVB @ENDWIN,R0
+       JEQ  ER1
+       CLR  R0
+       MOVB R0,@ENDWIN
+       LI   R1,X_NEAR
+       BL   @WALKTO
+       BL   @OPENDOOR
+       LI   R1,X_DOOR
+       BL   @WALKTO
+       BL   @HIDEW
+       BL   @FRAME
+       BL   @CLOSEDOOR
+       CLR  R0
+       MOVB R0,@OUTSID
+       JMP  ER9
+ER1    BL   @LOWERSEQ
+ER9    MOV  *R10+,R11
+       RT
+*
+*---------------------------------------------------------------------
+* Text
+*---------------------------------------------------------------------
+S_TITLE TEXT 'TEXAS HANGMAN'
+       BYTE 0
+S_PICK TEXT 'PICK A LEVEL:'
+       BYTE 0
+S_L1   TEXT '1  EASY'
+       BYTE 0
+S_L2   TEXT '2  MEDIUM'
+       BYTE 0
+S_L3   TEXT '3  HARD'
+       BYTE 0
+S_L4   TEXT '4  ADVANCED'
+       BYTE 0
+S_L5   TEXT '5  EXIT GAME'
+       BYTE 0
+S_L6   TEXT '5  MAIN MENU'
+       BYTE 0
+S_HELPK TEXT 'FCTN+7 = HELP'
+       BYTE 0
+S_CR1  TEXT 'CREATED BY'
+       BYTE 0
+S_CR2  TEXT 'CLAUDE FOR'
+       BYTE 0
+S_CR3  TEXT 'THE CLASSIC'
+       BYTE 0
+S_CR4  TEXT 'GEEK 2026'
+       BYTE 0
+S_GLEFT TEXT 'GUESSES LEFT'
+       BYTE 0
+S_GOOD TEXT 'GOOD GUESS!'
+       BYTE 0
+S_MISS TEXT 'NOT IN WORD'
+       BYTE 0
+S_DUP  TEXT 'ALREADY USED'
+       BYTE 0
+S_WIN  TEXT 'YOU WIN!'
+       BYTE 0
+S_LOSE TEXT 'YOU LOSE!'
+       BYTE 0
+S_NEXT TEXT 'WHAT NEXT?'
+       BYTE 0
+S_M1   TEXT '1 PLAY AGAIN'
+       BYTE 0
+S_M2   TEXT '2 MAIN MENU'
+       BYTE 0
+S_M3   TEXT '3 EXIT'
+       BYTE 0
+S_LV0  TEXT '- EASY -'
+       BYTE 0
+S_LV1  TEXT '- MEDIUM -'
+       BYTE 0
+S_LV2  TEXT '- HARD -'
+       BYTE 0
+S_LV3  TEXT '- ADVANCED -'
+       BYTE 0
+       EVEN
+LVLTAB DATA S_LV0,S_LV1,S_LV2,S_LV3
+S_HELP TEXT 'HOW TO PLAY'
+       BYTE 0
+       TEXT ' '
+       BYTE 0
+       TEXT 'GUESS THE'
+       BYTE 0
+       TEXT 'SECRET WORD'
+       BYTE 0
+       TEXT 'ONE LETTER AT'
+       BYTE 0
+       TEXT 'A TIME (A-Z).'
+       BYTE 0
+       TEXT ' '
+       BYTE 0
+       TEXT 'EACH WRONG'
+       BYTE 0
+       TEXT 'GUESS ADDS A'
+       BYTE 0
+       TEXT 'PART TO THE'
+       BYTE 0
+       TEXT 'HANGMAN.'
+       BYTE 0
+       TEXT '8 MISSES AND'
+       BYTE 0
+       TEXT 'HE IS HUNG!'
+       BYTE 0
+       TEXT ' '
+       BYTE 0
+       TEXT 'FIND ALL THE'
+       BYTE 0
+       TEXT 'LETTERS TO'
+       BYTE 0
+       TEXT 'SET HIM FREE!'
+       BYTE 0
+       TEXT ' '
+       BYTE 0
+       TEXT 'FCTN+7: HELP'
+       BYTE 0
+       TEXT 'ENTER: BACK'
+       BYTE 0
+       BYTE 0
+       EVEN
+CODEEND EQU $
+       EVEN
+       COPY "data.inc"
+DATAEND EQU $
