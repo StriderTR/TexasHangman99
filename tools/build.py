@@ -184,7 +184,7 @@ def main():
     for b in banks:
         b[0x1F80:0x1F88] = stub
     rom = b''.join(bytes(b) for b in banks)
-    open(os.path.join(OUT, 'TXHANG-8.BIN'), 'wb').write(rom)
+    open(os.path.join(OUT, 'TexasHangman8.bin'), 'wb').write(rom)
     print('payload %d bytes (%d%% of 3 banks); ROM %d bytes' % (len(pay), 100 * len(pay) // (3 * CH), len(rom)))
 
 if __name__ == '__main__':

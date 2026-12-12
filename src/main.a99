@@ -602,19 +602,29 @@ SETWALK LI  R1,SAT
        MOV  @WY,R4
        AI   R4,-1
        CLR  R5
+       MOV  @WX,R8
+       CLR  R9
+       CI   R8,0
+       JLT  SWN
+       JMP  SW0
+SWN    AI   R8,32
+       LI   R9,>8000
+SW0
 SW1    MOVB *R3+,R6
        SRL  R6,8
        A    R4,R6
        SWPB R6
        MOVB R6,*R1+
-       MOV  @WX,R7
+       MOV  R8,R7
        SWPB R7
        MOVB R7,*R1+
        MOV  R5,R7
        SLA  R7,2
        SWPB R7
        MOVB R7,*R1+
-       MOVB *R2+,*R1+
+       MOVB *R2+,R6
+       SOCB R9,R6
+       MOVB R6,*R1+
        INC  R5
        CI   R5,12
        JL   SW1
@@ -898,7 +908,7 @@ WALKTO DECT R10
 WT1    MOV  @WX,R2
        C    R2,@WTARG
        JEQ  WT9
-       JH   WT2
+       JGT  WT2
        INC  R2
        LI   R4,1
        JMP  WT3
@@ -955,6 +965,22 @@ WALKIN DECT R10
 * after a lost game: lower the hangman through the trapdoor, walk him to the jail
 LOWERSEQ DECT R10
        MOV  R11,*R10
+       BL   @LOWERDN
+       BL   @ENTERJAIL
+       MOV  *R10+,R11
+       RT
+* after a lost game, leaving: lower him, then he walks off the left edge
+LOWEROFF DECT R10
+       MOV  R11,*R10
+       BL   @LOWERDN
+       LI   R1,-16
+       BL   @WALKTO
+       BL   @HIDEW
+       BL   @FRAME
+       MOV  *R10+,R11
+       RT
+LOWERDN DECT R10
+       MOV  R11,*R10
 LS1    MOV  @HY,R0
        CI   R0,WALK_TOP
        JHE  LS2
@@ -974,7 +1000,6 @@ LS2    BL   @HIDEH
        BL   @SETWALK
        BL   @FRAME
        BL   @CLOSETRAP
-       BL   @ENTERJAIL
        MOV  *R10+,R11
        RT
 *
@@ -1171,7 +1196,13 @@ MM1    BL   @FRAME
        B    @STARTGAME
 MMH    BL   @HELP
        B    @MAINMENU
-MMX    B    @EMX
+MMX    LI   R0,>0100
+       MOVB R0,@ENDWIN
+       LI   R1,-16
+       BL   @WALKTO
+       BL   @HIDEW
+       BL   @FRAME
+       B    @EMX
 SHOWTITLE DECT R10
        MOV  R11,*R10
        LI   R0,>0100
@@ -1511,10 +1542,13 @@ EMA    LI   R1,D_AGAIN
 EMM    BL   @STOPMUS
        MOVB @ENDWIN,R0
        JNE  EMM1
-       BL   @LOWERSEQ
+       BL   @LOWEROFF
 EMM1   B    @MAINMENU
 EMX    BL   @STOPMUS
-       BL   @RESTPAL
+       MOVB @ENDWIN,R0
+       JNE  EMX1
+       BL   @LOWEROFF
+EMX1   BL   @RESTPAL
        BLWP @>0000
 * RESTPAL: put the stock Pico/F18A palette back before returning to the TI master screen
 RESTPAL DECT R10

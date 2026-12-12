@@ -4,7 +4,7 @@ from PIL import Image
 B='/home/claude/txh/build/'
 class Game:
     def __init__(s):
-        rom=open(B+'TXHANG-8.BIN','rb').read()
+        rom=open(B+'TexasHangman8.bin','rb').read()
         s.m=tmsemu.Machine(rom,4); s.m.pc=0x7F80; s.m.wp=0x83E0
         s.shots=[]
     def word(s): return bytes(s.m.ram[0x2130:0x2138]).split(b'\0')[0].decode()
