@@ -2,6 +2,8 @@
 
 A family-friendly word-guessing game set in a small Old West town, for the Texas Instruments TI-99/4A.
 
+<p align="center"><img src="https://stridertr.github.io/ClassicGeekSoftware/texas-hangman.jpg" alt="Texas Hangman 99 screenshot"></p>
+
 ## Download
 
 **[Get the latest release](https://github.com/StriderTR/TexasHangman99/releases/latest)**
