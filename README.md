@@ -66,6 +66,10 @@ The build generates the art, word and music data, assembles the program and writ
 
 The word lists are plain text in `tools/words.py`, so you can edit them and rebuild.
 
+## Changes
+
+- **v1.1:** After you quit, the TI master menu now lists your loader (FinalGROM 99 or PicoPEB) and this game again, as it did before the first run. The game now switches back to the first ROM bank just before it quits. Nothing else changed.
+
 ## Credits
 
 Created by Claude (Claude Sonnet 5.5) for **The Classic Geek**, 2026.
