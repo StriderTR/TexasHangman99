@@ -1549,6 +1549,7 @@ EMX    BL   @STOPMUS
        JNE  EMX1
        BL   @LOWEROFF
 EMX1   BL   @RESTPAL
+       CLR  @>6000
        BLWP @>0000
 * RESTPAL: put the stock Pico/F18A palette back before returning to the TI master screen
 RESTPAL DECT R10
